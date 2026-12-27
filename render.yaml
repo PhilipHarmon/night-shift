@@ -1,0 +1,6 @@
+services:
+  - type: web
+    name: night-shift
+    runtime: static
+    buildCommand: node --check public/app.js && node test.mjs
+    staticPublishPath: ./public
