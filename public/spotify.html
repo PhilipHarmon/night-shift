@@ -1,0 +1,136 @@
+<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
+<meta name=referrer content=no-referrer>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src https://accounts.spotify.com https://api.spotify.com; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Night Shift · Spotify</title>
+<style>
+*{box-sizing:border-box}body{background:#101114;color:#f5f5f7;font:16px/1.5 system-ui;margin:auto;max-width:860px;padding:5vw 4vw}
+a{color:#cff875;text-underline-offset:4px}h1{font-size:clamp(28px,6vw,46px);letter-spacing:-1.4px;margin:30px 0 4px}
+p,small{color:#b9bec8}section{background:#1a1b20;border:1px solid #303137;border-radius:16px;padding:clamp(15px,3vw,30px);margin-top:24px}
+button,input{background:#292a30;color:white;border:1px solid #45464c;border-radius:9px;padding:11px 14px;font:inherit;cursor:pointer}
+button:hover{border-color:white}input{cursor:text;min-width:0;flex:1}.primary{font-weight:700;color:#101114;background:#cff875}
+.row,form{display:flex;gap:10px;align-items:center;flex-wrap:wrap;justify-content:space-between}
+#results .row{border-top:1px solid #363840;padding:16px 0}strong{flex:1;min-width:150px;overflow-wrap:anywhere}small{display:block;font-weight:400}
+#status{color:#cff875}form{margin-top:18px}[hidden]{display:none!important}footer{margin-top:25px}
+</style>
+<a href="/">← Night Shift mixer</a>
+<h1>Explore Spotify</h1>
+<p>Browse your playlists or search for songs. Open a track in Spotify to listen. Your local DJ decks stay separate.</p>
+<section>
+<div id=welcome>
+<h2>Connect your account</h2>
+<p>Night Shift requests read access to your playlists, including private and collaborative ones. Searches go to Spotify. No tracks or playlists are changed.</p>
+<button class=primary id=login>Connect with Spotify</button></div>
+<div hidden id=tools>
+<div class=row><button id=lists>My playlists</button><button id=logout>Disconnect</button></div>
+<form id=find><input aria-label="Search Spotify tracks" type=search placeholder="Track or artist" maxlength=200 required><button class=primary>Search</button></form>
+</div>
+<p role=status id=status></p>
+<div id=results></div><button hidden id=more>Show more</button>
+</section>
+<footer><small>Spotify access lasts for this page session. Returning to the mixer ends the session. Disconnect clears access here. To revoke permission, visit <a href="https://www.spotify.com/account/apps/" target=_blank rel=noopener>Spotify account settings</a>. Night Shift keeps no server-side Spotify profile or listening history.</small></footer>
+<script>
+'use strict'
+const el=id=>document.getElementById(id)
+const client_id='b8c867226eec4f7fba6bbd7b27e282b2'
+const redirect_uri='https://night-shift-bme9.onrender.com/'
+const pending='ns.spotify.pending'
+const base64=bytes=>btoa(String.fromCharCode(...bytes)).replaceAll('+','-').replaceAll('/','_').replace(/=+$/,'')
+const random=()=>base64(crypto.getRandomValues(new Uint8Array(48)))
+const notify=text=>el('status').textContent=text
+let token='',generation=0,timer
+function clearResults(){
+ generation++
+ el('more').hidden=true
+ el('more').onclick=null
+ el('results').replaceChildren()
+}
+function reset(message){
+ clearTimeout(timer);token='';clearResults()
+ el('tools').hidden=true;el('welcome').hidden=false
+ el('find').reset();el('login').disabled=false
+ notify(message)
+}
+el('logout').onclick=()=>reset('Disconnected.')
+window.addEventListener('pagehide',()=>reset(''))
+el('login').onclick=async()=>{
+ if(location.origin+'/'!==redirect_uri)return notify('Open the live Night Shift site to connect.')
+ try{
+ el('login').disabled=true
+ const state=random(),verifier=random()
+ const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(verifier))
+ sessionStorage.setItem(pending,JSON.stringify({state,verifier,at:Date.now()}))
+ const query=new URLSearchParams({client_id,redirect_uri,response_type:'code',scope:'playlist-read-private playlist-read-collaborative',state,code_challenge_method:'S256',code_challenge:base64(new Uint8Array(digest))})
+ location.assign('https://accounts.spotify.com/authorize?'+query)
+ }catch{reset('Allow session storage in your browser and try again.')}
+}
+async function connect(){
+ const params=new URLSearchParams(location.hash.slice(1))
+ if(!params.has('code')&&!params.has('error'))return
+ history.replaceState(null,'','/spotify.html')
+ el('login').disabled=true
+ try{
+ const record=JSON.parse(sessionStorage.getItem(pending)||'null')
+ sessionStorage.removeItem(pending)
+ if(!record?.state||record.state!==params.get('state')||Date.now()-record.at>600000)return reset('Sign-in expired or could not be verified. Please reconnect.')
+ if(params.has('error')||!params.get('code'))return reset('Spotify access was not granted.')
+ notify('Finishing sign-in…')
+ const res=await fetch('https://accounts.spotify.com/api/token',{method:'POST',body:new URLSearchParams({grant_type:'authorization_code',code:params.get('code'),redirect_uri,client_id,code_verifier:record.verifier})})
+ if(!res.ok)return reset('Spotify could not finish sign-in. Check the registered redirect URI and reconnect.')
+ const data=await res.json()
+ if(!data.access_token)throw Error()
+ token=data.access_token
+ timer=setTimeout(()=>reset('Session expired. Connect again.'),(data.expires_in||3600)*1000)
+ el('welcome').hidden=true;el('tools').hidden=false
+ playlists()
+ }catch{reset('Sign-in failed. Check your connection and try again.')}
+}
+function row(item,kind){
+ if(!item||!item.id||!(/^[a-zA-Z0-9]+$/).test(item.id)||item.is_local)return false
+ const line=document.createElement('div'),title=document.createElement('strong'),sub=document.createElement('small'),link=document.createElement('a')
+ line.className='row';title.textContent=item.name||'Untitled'
+ sub.textContent=kind==='playlist'?item.owner?.display_name||'Playlist':item.artists?.map(a=>a.name).join(', ')||''
+ title.append(sub);line.append(title)
+ if(kind==='playlist'){
+ const btn=document.createElement('button');btn.textContent='View tracks'
+ btn.onclick=()=>browse('playlists/'+item.id+'/items',item.name,'track')
+ line.append(btn)
+ }
+ link.href='https://open.spotify.com/'+kind+'/'+item.id;link.rel='noopener noreferrer';link.target='_blank';link.textContent='Open in Spotify ↗'
+ line.append(link);el('results').append(line);return true
+}
+async function browse(path,label,kind,offset=0){
+ if(!offset)clearResults()
+ const request=++generation
+ el('more').hidden=true;notify('Loading…')
+ const url=new URL('https://api.spotify.com/v1/'+path)
+ url.searchParams.set('limit','10');url.searchParams.set('offset',offset)
+ try{
+ const res=await fetch(url,{headers:{Authorization:'Bearer '+token}})
+ if(request!==generation)return
+ if(res.status===401)return reset('Session expired. Please reconnect.')
+ if(res.status===403)return notify('Spotify restricted this request. Try a playlist you own or collaborate on, or check app access.')
+ if(res.status===429)return notify('Spotify request limit reached. Try again later.')
+ if(!res.ok)throw Error()
+ const data=await res.json()
+ if(request!==generation)return
+ const page=data.tracks||data
+ for(const entry of page.items||[]){
+ const item=entry?.item||entry?.track||entry
+ if(item&&(!item.type||item.type===kind))row(item,kind)
+ }
+ notify(label+' · '+el('results').childElementCount+' shown')
+ if(page.next&&page.items?.length){
+ el('more').hidden=false
+ el('more').onclick=()=>browse(path,label,kind,offset+page.items.length)
+ }
+ }catch{if(request===generation)notify('Could not load Spotify results. Please try again.')}
+}
+function playlists(){browse('me/playlists','My playlists','playlist')}
+el('lists').onclick=playlists
+el('find').onsubmit=e=>{
+ e.preventDefault()
+ const q=el('find').querySelector('input').value.trim()
+ if(q)browse('search?'+new URLSearchParams({q,type:'track'}),'Tracks','track')
+}
+connect()
+</script></html>
