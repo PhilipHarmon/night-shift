@@ -7,7 +7,10 @@ function button(text,fn,parent,cls=''){
 }
 function view(name){
  for(const b of document.querySelectorAll('nav button'))b.classList.toggle('on',b.textContent===name)
- $('#studio').hidden=false;$('#studio').style.display=name==='Library'?'none':''
+ const connecting=name==='Connect My Music'
+ if($('#connect'))$('#connect').hidden=!connecting
+ $('#list').closest('section').hidden=connecting
+ $('#studio').style.display=connecting||name==='Library'?'none':''
  $('#plan').hidden=name!=='Plan';$('#learn').hidden=name!=='Learn';coach()
 }
 for(const n of ['Mix','Library','Learn','Plan'])button(n,()=>view(n),$('nav'))
@@ -155,8 +158,8 @@ async function source(t){
  return ref.getFile?ref.getFile():ref
 }
 const ready=new Promise((resolve,reject)=>{
- const req=indexedDB.open('night-shift',1)
- req.onupgradeneeded=()=>['tracks','files','folders'].forEach(n=>req.result.createObjectStore(n))
+ const req=indexedDB.open('night-shift',2)
+ req.onupgradeneeded=()=>['tracks','files','folders','reports'].forEach(n=>{if(!req.result.objectStoreNames.contains(n))req.result.createObjectStore(n)})
  req.onerror=()=>reject(req.error)
  req.onsuccess=async()=>{
  db=req.result
@@ -166,46 +169,203 @@ const ready=new Promise((resolve,reject)=>{
  }
 })
 ready.catch(()=>say('Local storage unavailable. Allow site storage and reload.'))
+const wizard=document.createElement('section')
+wizard.id='connect'
+wizard.hidden=true
+wizard.innerHTML=`
+<style>
+#connect{max-width:960px;margin:15px auto 32px;padding:clamp(16px,3vw,36px)}
+#connect h1{letter-spacing:-1px;font-size:clamp(26px,4vw,38px);margin:6px 0}
+#connect article{background:#131519;margin:14px 0}
+#connect input{flex:1;min-width:150px;font:13px monospace}
+#connect summary{font-weight:600;padding:10px 0}
+#connect li{margin:7px 0;line-height:1.55;overflow-wrap:anywhere}
+#connect ol{padding-left:22px}
+#stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(135px,1fr));gap:10px;margin:18px 0}
+#stats div{background:#23252b;padding:14px;border-radius:10px}
+#stats strong{font-size:26px;display:block}
+#results{max-height:300px;overflow:auto;overflow-wrap:anywhere}
+#connect progress{width:100%;accent-color:var(--lime)}
+#sources button{margin:4px 6px 4px 0;overflow-wrap:anywhere;max-width:100%}
+#connect[hidden]{display:none}nav{flex-wrap:wrap}
+</style>
+<div class="row wrap"><span class=tag style="color:var(--lime)">Night Shift / Local library</span><button id=backMix class="tiny push">Back to mixer</button></div>
+<h1>Connect My Music</h1>
+<p>Find your downloaded iTunes purchases on this Mac. Audio stays on your device.</p>
+<article>
+<h2>1 · Find your music folder</h2>
+<p>Start with the classic iTunes folder. If you moved your music, use Music → Settings → Files to find its location.</p>
+<div class="row wrap"><input aria-label="Mac music folder path" id=macPath readonly value="~/Music/iTunes/iTunes Media/Music"><button id=copyPath>Copy path</button></div>
+<p><button class=tiny id=alternate>Use newer Music location</button> <span id=copyNote role=status></span></p>
+<h2>2 · Choose the folder</h2>
+<p>Click Choose folder. In the Mac dialog press <b>⌘ ⇧ G</b>, paste with <b>⌘ V</b> and press Return. Select the Music folder and allow read access.</p>
+<p id=accessNote></p>
+<div class="row wrap"><button id=pickMusic class=primary>Choose folder</button><button id=pickTracks>Choose individual files</button><button id=cancelScan hidden>Stop scan</button></div>
+<div id=sources></div>
+</article>
+<article>
+<div class="row wrap"><h2>3 · Compatibility report</h2><button id=openLibrary class="tiny push">Open library →</button></div>
+<p id=scanNote role=status>No scan yet. Choose music above to check compatibility.</p>
+<progress hidden id=checking></progress><div id=stats></div>
+<small>Playable means the browser loaded audio data. Full playback and mixing may still vary. Likely protected includes M4P and subscription packages, based on their format. Other errors are listed separately. Counts cover the last selection only.</small>
+<div id=results></div>
+</article>
+<details open><summary>Missing purchases? Download them from Apple</summary>
+<ol><li>Open Music on your Mac and sign in with the Apple Account used for your purchases.</li>
+<li>Choose Account → Purchased (or Family Purchases). In the iTunes Store, you can also use Purchased under Quick Links.</li>
+<li>Choose Not in My Library if available. Click the cloud download icon beside a song or album. For tracks already in your library, use the download icon there.</li>
+<li>Control-click a downloaded track → Show in Finder. Return here and rescan its enclosing music folder.</li></ol>
+<p>Only local files can be checked. Subscription downloads and older protected purchases may remain unavailable. <a href="https://support.apple.com/guide/music/download-previous-purchases-musf4e9226b/mac" target="_blank" rel="noopener noreferrer">Apple’s download guide ↗</a></p></details>`
+$('#studio').before(wizard)
+$('#files').accept+=',.m4p'
+function connectMusic(){
+ view('Connect My Music')
+ window.scrollTo(0,0)
+}
+button('Connect My Music',connectMusic,$('nav'))
+$('#backMix').onclick=()=>view('Mix')
+$('#openLibrary').onclick=()=>view('Library')
+$('#pickTracks').onclick=()=>$('#files').click()
+$('#pickMusic').onclick=choose
+$('#accessNote').textContent=window.showDirectoryPicker?
+ 'This browser remembers folder links. Use Reconnect below if permission expires. Individual files are copied into browser storage.':
+ 'This browser copies compatible files into local storage. Try one album first. For remembered folder links, use desktop Chrome or Edge over HTTPS.'
+const pathBox=$('#macPath'),classic=pathBox.value
+$('#alternate').onclick=function(){
+ pathBox.value=pathBox.value===classic?'~/Music/Music/Media/Music':classic
+ this.textContent=pathBox.value===classic?'Use newer Music location':'Use classic iTunes location'
+ $('#copyNote').textContent=''
+}
+$('#copyPath').onclick=async()=>{
+ try{await navigator.clipboard.writeText(pathBox.value);$('#copyNote').textContent='Copied. Now choose the folder.'}
+ catch{pathBox.focus();pathBox.select();$('#copyNote').textContent='Press ⌘ C to copy the selected path.'}
+}
+let scanning=false,stopScan=false
+const scanMsg=m=>{$('#scanNote').textContent=m;say(m)}
+$('#cancelScan').onclick=()=>{stopScan=true}
+const valid=n=>/\.(mp3|wav|ogg|aac|m4a|flac|aiff?|opus|webm|oga|caf|wma|alac|mp4|m4p|movpkg)$/i.test(n)
+function protectedFormat(name){return /\.(m4p|movpkg)$/i.test(name)}
+function probe(file){
+ if(!file.size)return Promise.resolve(false)
+ return new Promise(resolve=>{
+ const audio=new Audio(),url=URL.createObjectURL(file)
+ const timer=setTimeout(()=>finish(false),8000)
+ function finish(ok){
+ clearTimeout(timer);audio.onloadeddata=audio.onerror=null
+ audio.removeAttribute('src');audio.load();URL.revokeObjectURL(url);resolve(ok)
+ }
+ audio.onloadeddata=()=>finish(true)
+ audio.onerror=()=>finish(false)
+ audio.preload='auto';audio.src=url
+ })
+}
 async function* scan(dir,path=''){
  for await(const [name,h] of dir.entries()){
- if(h.kind==='directory')yield*scan(h,path+name+'/')
- else if(valid(name))yield [await h.getFile(),h,path+name]
+ if(stopScan)return
+ if(name.startsWith('.'))continue
+ if(protectedFormat(name))yield [null,null,path+name]
+ else if(h.kind==='directory'){
+ try{yield*scan(h,path+name+'/')}catch{yield [null,null,path+name+'/']}
+ }else if(valid(name)){
+ try{yield [await h.getFile(),h,path+name]}catch{yield [null,null,path+name]}
+ }
  }
 }
-const valid=n=>/\.(mp3|wav|ogg|aac|m4a|flac|aiff?|opus|webm)$/i.test(n)
+async function showSources(){
+ const box=$('#sources');box.replaceChildren()
+ const dirs=await transaction('folders','readonly',o=>o.getAll())
+ $('#rescan').hidden=!dirs.length
+ for(const h of dirs){
+ const allowed=await h.queryPermission({mode:'read'}).catch(()=> 'prompt')
+ button((allowed==='granted'?'Rescan · ':'Reconnect · ')+h.name,async()=>{
+ try{
+ if(await h.requestPermission({mode:'read'})!=='granted')return scanMsg('Access declined. Choose the folder again to reconnect.')
+ await ingest(scan(h,h.name+'/'),h.name)
+ await showSources()
+ }catch{scanMsg('Saved folder unavailable. Choose the folder again.')}
+ },box,'tiny')
+ }
+}
 async function choose(){
+ if(scanning)return
  if(!window.showDirectoryPicker)return $('#folder').click()
  try{
- const h=await showDirectoryPicker()
- await ready;await put('folders',h.name,h);$('#rescan').hidden=false
- await ingest(scan(h,h.name+'/'))
- }catch(e){if(e.name!=='AbortError')say('Folder unavailable. Try Add songs instead.')}
-}
-$('#rescan').onclick=async()=>{
- for(const h of await transaction('folders','readonly',o=>o.getAll())){
- if(await h.requestPermission({mode:'read'})==='granted')await ingest(scan(h,h.name+'/'))
- else say('Permission declined. Use Add folder to reconnect.')
- }
-}
-async function ingest(items){
+ const h=await showDirectoryPicker({id:'night-shift-music',mode:'read',startIn:'music'})
  await ready
- let added=0,skipped=0
+ const existing=await get('folders',h.name)
+ let key=h.name
+ if(existing&&!await existing.isSameEntry(h))key=h.name+'-'+Date.now()
+ await put('folders',key,h);await showSources()
+ await ingest(scan(h,h.name+'/'),h.name)
+ }catch(e){if(e.name!=='AbortError')scanMsg('Folder unavailable. Try individual files or reconnect in Chrome.')}
+}
+$('#rescan').onclick=connectMusic
+function report(r){
+ $('#stats').replaceChildren();$('#results').replaceChildren()
+ for(const [key,label,color] of [['ok','Playable','var(--lime)'],['protected','Likely protected','var(--a)'],['failed','Unreadable','var(--b)']]){
+ const card=document.createElement('div'),number=document.createElement('strong')
+ number.textContent=r[key].length;number.style.color=color
+ card.append(number,label);$('#stats').append(card)
+ if(!r[key].length)continue
+ const group=document.createElement('details'),heading=document.createElement('summary')
+ heading.textContent=label+' · '+r[key].length;group.append(heading)
+ group.ontoggle=()=>{
+ if(!group.open||group.querySelector('ol'))return
+ const ol=document.createElement('ol')
+ for(const path of r[key]){const item=document.createElement('li');item.textContent=path;ol.append(item)}
+ group.append(ol)
+ }
+ $('#results').append(group)
+ }
+ $('#scanNote').textContent=r.message
+}
+ready.then(async()=>{
+ const last=await get('reports','last')
+ if(last)report(last)
+ if(!tracks.size)connectMusic()
+ await showSources()
+}).catch(()=>scanMsg('Allow local site storage and reload to save your library.'))
+async function ingest(items,name='Selected files'){
+ if(scanning)return say('A scan is already running.')
+ scanning=true;stopScan=false;connectMusic()
+ $('#checking').hidden=$('#cancelScan').hidden=false
+ const r={ok:[],protected:[],failed:[],message:''}
+ let added=0,existing=0,total=0,problem=''
+ report(r);scanMsg('Looking for audio…')
  try{
+ await ready
  for await(const [file,ref,path] of items){
- if(!valid(file.name)){skipped++;continue}
+ if(stopScan)break
+ if(++total%10===0)scanMsg('Checking '+total+' · '+path)
+ if(protectedFormat(path)){r.protected.push(path);continue}
+ if(!file||!await probe(file)){r.failed.push(path);continue}
+ r.ok.push(path)
  const id=JSON.stringify([path,file.size,file.lastModified])
- if(tracks.has(id)){skipped++;continue}
+ if(tracks.has(id)){existing++;if(ref.kind==='file')await put('files',id,ref);continue}
  const parts=file.name.replace(/\.[^.]+$/,'').split(' - ')
  const t={id,title:parts.pop(),artist:parts.join(' - ')||path.split('/').at(-3)||''}
  if(/\.m4a$/i.test(file.name))Object.assign(t,await appleTags(file).catch(()=>({})))
- await put('files',id,ref);await save(t);tracks.set(id,t)
- if(++added%50===0){say('Indexed '+added+' tracks…');render()}
+ await put('files',id,ref);await save(t);tracks.set(id,t);added++
  }
- say(added+' added · '+skipped+' duplicates or unsupported files skipped. Load a track to analyze it.')
- }catch(e){say('Import stopped after '+added+' tracks. '+e.message)}
- render()
+ }catch(e){problem=' · '+e.message}
+ finally{
+ scanning=false;$('#checking').hidden=$('#cancelScan').hidden=true
+ r.message=(stopScan||problem?'Partial scan':'Scan complete')+' · '+name+' · '+new Date().toLocaleString()+' · '+added+' added · '+existing+' already in library'+problem
+ report(r);say(r.message);render()
+ if(db)await put('reports','last',r).catch(()=>scanMsg(r.message+' · Report could not be saved.'))
+ }
 }
-function addFiles(files){return ingest(Array.from(files,f=>[f,f,f.webkitRelativePath||f.name]))}
+function addFiles(files){
+ const items=[],packages=new Set()
+ for(const f of files){
+ const path=f.webkitRelativePath||f.name
+ const pkg=path.match(/^.*?\.movpkg(?=\/|$)/i)?.[0]
+ if(pkg)packages.add(pkg)
+ else if(valid(f.name)||f.type.startsWith('audio/'))items.push([f,f,path])
+ }
+ for(const path of packages)items.push([null,null,path])
+ return ingest(items)
+}
 for(const el of [$('#files'),$('#folder')])el.onchange=()=>{addFiles(el.files);el.value=''}
 window.ondragover=e=>e.preventDefault()
 window.ondrop=e=>{e.preventDefault();addFiles(e.dataTransfer.files)}
@@ -241,7 +401,7 @@ function render(){
  $('#count').textContent=items.length+' / '+tracks.size+' tracks'
  items.slice(0,limit).forEach(t=>row(t,list))
  $('#more').hidden=items.length<=limit
- if(!items.length)list.innerHTML='<div class=empty>'+(tracks.size?'No matches':'<b>Drop your music here</b><p>MP3, M4A, WAV and more · Your music stays on this device</p><button onclick="choose()">Choose music folder</button>')+'</div>'
+ if(!items.length)list.innerHTML='<div class=empty>'+(tracks.size?'No matches':'<b>Drop your music here</b><p>MP3, M4A, WAV and more · Your music stays on this device</p><button onclick="connectMusic()">Connect My Music</button>')+'</div>'
  $('#setlist').replaceChildren()
  queue.forEach((id,i)=>{if(tracks.has(id))row(tracks.get(id),$('#setlist'),i)})
  coach()
@@ -354,3 +514,4 @@ async function appleTags(file){
  if(result.bpm)result.manual=true
  return result
 }
+
