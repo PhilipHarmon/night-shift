@@ -155,6 +155,9 @@ const save=t=>t.demo?Promise.resolve():put('tracks',t.id,t)
 async function source(t){
  if(t.demo)return t.demo
  const ref=await get('files',t.id)
+ if(ref.requestPermission && await ref.queryPermission({mode:'read'})!=='granted'){
+  if(await ref.requestPermission({mode:'read'})!=='granted')throw Error('Access declined')
+ }
  return ref.getFile?ref.getFile():ref
 }
 const ready=new Promise((resolve,reject)=>{
@@ -169,6 +172,9 @@ const ready=new Promise((resolve,reject)=>{
  }
 })
 ready.catch(()=>say('Local storage unavailable. Allow site storage and reload.'))
+const reconnect=document.createElement('div')
+reconnect.className='row wrap'
+$('#studio').before(reconnect)
 const wizard=document.createElement('section')
 wizard.id='connect'
 wizard.hidden=true
@@ -193,18 +199,22 @@ wizard.innerHTML=`
 <h1>Connect My Music</h1>
 <p>Find your downloaded iTunes purchases on this Mac. Audio stays on your device.</p>
 <article>
-<h2>1 · Find your music folder</h2>
+<div id=quickDrop style="padding:22px 12px;text-align:center;border:2px dashed #798b58;border-radius:14px;background:#1e241b">
+<h2>Drop a music folder here</h2>
+<p>Drag a folder from Finder, or select songs and drop them together. Subfolders are included.</p>
+<div class="row center wrap"><button id=pickMusic class=primary>Choose folder</button><button id=pickTracks>Choose songs</button><button id=cancelScan hidden>Stop scan</button></div>
+<div id=sources></div></div>
+<p id=accessNote></p>
+<details><summary>Need help finding iTunes on your Mac?</summary>
 <p>Start with the classic iTunes folder. If you moved your music, use Music → Settings → Files to find its location.</p>
 <div class="row wrap"><input aria-label="Mac music folder path" id=macPath readonly value="~/Music/iTunes/iTunes Media/Music"><button id=copyPath>Copy path</button></div>
 <p><button class=tiny id=alternate>Use newer Music location</button> <span id=copyNote role=status></span></p>
-<h2>2 · Choose the folder</h2>
+
 <p>Click Choose folder. In the Mac dialog press <b>⌘ ⇧ G</b>, paste with <b>⌘ V</b> and press Return. Select the Music folder and allow read access.</p>
-<p id=accessNote></p>
-<div class="row wrap"><button id=pickMusic class=primary>Choose folder</button><button id=pickTracks>Choose individual files</button><button id=cancelScan hidden>Stop scan</button></div>
-<div id=sources></div>
+</details>
 </article>
 <article>
-<div class="row wrap"><h2>3 · Compatibility report</h2><button id=openLibrary class="tiny push">Open library →</button></div>
+<div class="row wrap"><h2>Compatibility report</h2><button id=openLibrary class="tiny push">Open library →</button></div>
 <p id=scanNote role=status>No scan yet. Choose music above to check compatibility.</p>
 <progress hidden id=checking></progress><div id=stats></div>
 <small>Playable means the browser loaded audio data. Full playback and mixing may still vary. Likely protected includes M4P and subscription packages, based on their format. Other errors are listed separately. Counts cover the last selection only.</small>
@@ -272,11 +282,18 @@ async function* scan(dir,path=''){
  }
 }
 async function showSources(){
- const box=$('#sources');box.replaceChildren()
+ const box=$('#sources');box.replaceChildren();reconnect.replaceChildren()
  const dirs=await transaction('folders','readonly',o=>o.getAll())
  $('#rescan').hidden=!dirs.length
  for(const h of dirs){
  const allowed=await h.queryPermission({mode:'read'}).catch(()=> 'prompt')
+ if(allowed!=='granted'&&tracks.size)button('Reconnect '+h.name,async()=>{
+  try{
+   if(await h.requestPermission({mode:'read'})==='granted'){
+    await showSources();view('Library');say('Connected. Choose A or B beside a track.')
+   }else say('Access declined. Choose the folder again in Connect My Music.')
+  }catch{connectMusic();scanMsg('Select your music folder again.')}
+ },reconnect,'primary')
  button((allowed==='granted'?'Rescan · ':'Reconnect · ')+h.name,async()=>{
  try{
  if(await h.requestPermission({mode:'read'})!=='granted')return scanMsg('Access declined. Choose the folder again to reconnect.')
@@ -291,13 +308,16 @@ async function choose(){
  if(!window.showDirectoryPicker)return $('#folder').click()
  try{
  const h=await showDirectoryPicker({id:'night-shift-music',mode:'read',startIn:'music'})
+ await importFolder(h)
+ }catch(e){if(e.name!=='AbortError')scanMsg('Folder unavailable. Try individual files or reconnect in Chrome.')}
+}
+async function importFolder(h){
  await ready
  const existing=await get('folders',h.name)
  let key=h.name
  if(existing&&!await existing.isSameEntry(h))key=h.name+'-'+Date.now()
  await put('folders',key,h);await showSources()
  await ingest(scan(h,h.name+'/'),h.name)
- }catch(e){if(e.name!=='AbortError')scanMsg('Folder unavailable. Try individual files or reconnect in Chrome.')}
 }
 $('#rescan').onclick=connectMusic
 function report(r){
@@ -338,12 +358,19 @@ async function ingest(items,name='Selected files'){
  if(stopScan)break
  if(++total%10===0)scanMsg('Checking '+total+' · '+path)
  if(protectedFormat(path)){r.protected.push(path);continue}
- if(!file||!await probe(file)){r.failed.push(path);continue}
- r.ok.push(path)
+ if(!file){r.failed.push(path);continue}
  const id=JSON.stringify([path,file.size,file.lastModified])
- if(tracks.has(id)){existing++;if(ref.kind==='file')await put('files',id,ref);continue}
+ if(!tracks.get(id)?.checked && !await probe(file)){r.failed.push(path);continue}
+ r.ok.push(path)
+ if(tracks.has(id)){
+  existing++
+  const prior=tracks.get(id)
+  if(ref.kind==='file')await put('files',id,ref)
+  if(!prior.checked){prior.checked=true;await save(prior)}
+  continue
+ }
  const parts=file.name.replace(/\.[^.]+$/,'').split(' - ')
- const t={id,title:parts.pop(),artist:parts.join(' - ')||path.split('/').at(-3)||''}
+ const t={id,checked:true,title:parts.pop(),artist:parts.join(' - ')||path.split('/').at(-3)||''}
  if(/\.m4a$/i.test(file.name))Object.assign(t,await appleTags(file).catch(()=>({})))
  await put('files',id,ref);await save(t);tracks.set(id,t);added++
  }
@@ -352,6 +379,10 @@ async function ingest(items,name='Selected files'){
  scanning=false;$('#checking').hidden=$('#cancelScan').hidden=true
  r.message=(stopScan||problem?'Partial scan':'Scan complete')+' · '+name+' · '+new Date().toLocaleString()+' · '+added+' added · '+existing+' already in library'+problem
  report(r);say(r.message);render()
+ if(r.ok.length&&!problem&&!stopScan&&!wizard.hidden){
+  $('#search').value='';$('#sort').value='Title';render();view('Library')
+  say(r.message+' · Choose A or B to load a track. See Connect My Music for details.')
+ }
  if(db)await put('reports','last',r).catch(()=>scanMsg(r.message+' · Report could not be saved.'))
  }
 }
@@ -368,7 +399,41 @@ function addFiles(files){
 }
 for(const el of [$('#files'),$('#folder')])el.onchange=()=>{addFiles(el.files);el.value=''}
 window.ondragover=e=>e.preventDefault()
-window.ondrop=e=>{e.preventDefault();addFiles(e.dataTransfer.files)}
+async function* walkEntry(entry,prefix=''){
+ if(stopScan)return
+ const path=prefix+entry.name
+ if(protectedFormat(path)){yield [null,null,path];return}
+ if(entry.isFile){
+  if(valid(path)){
+   const file=await new Promise(resolve=>entry.file(resolve,()=>resolve(null)))
+   yield [file,file,path]
+  }
+ }else if(entry.isDirectory){
+  const reader=entry.createReader()
+  while(!stopScan){
+   const batch=await new Promise((resolve,reject)=>reader.readEntries(resolve,reject))
+   if(!batch.length)break
+   for(const child of batch)yield*walkEntry(child,path+'/')
+  }
+ }
+}
+window.ondrop=async e=>{
+ e.preventDefault()
+ if(scanning)return say('Finish the current scan first.')
+ const items=Array.from(e.dataTransfer.items).filter(x=>x.kind==='file')
+ const entries=items.map(x=>x.webkitGetAsEntry?.()).filter(Boolean)
+ const files=Array.from(e.dataTransfer.files)
+ const handles=await Promise.all(items.map(x=>x.getAsFileSystemHandle?.().catch(()=>null)))
+ try{
+ if(handles.length===1&&handles[0]?.kind==='directory')return await importFolder(handles[0])
+ if(entries.some(x=>x.isDirectory)){
+  if(!confirm('This selection will copy playable files into browser storage. For remembered folder access in Chrome, drop one folder at a time. Continue?'))return
+  return await ingest((async function*(){for(const entry of entries)yield*walkEntry(entry)})(),'Dropped folders')
+ }
+ if(files.length)return await addFiles(files)
+ say('Drop downloaded audio files or a folder from Finder.')
+ }catch{connectMusic();scanMsg('Could not read this drop. Try Choose folder.')}
+}
 async function remove(t){
  if(!confirm('Forget '+t.title+' from this browser and set? The original stays on disk.'))return
  tracks.delete(t.id);queue=queue.filter(k=>k!==t.id)
