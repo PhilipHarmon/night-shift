@@ -7,9 +7,11 @@ function button(text,fn,parent,cls=''){
 }
 function view(name){
  for(const b of document.querySelectorAll('nav button'))b.classList.toggle('on',b.textContent===name)
+ const jf=$('#jf')
+ if(jf)jf.hidden=name!=='Jellyfin'
  const connecting=name==='Connect My Music'
  if($('#connect'))$('#connect').hidden=!connecting
- $('#list').closest('section').hidden=connecting
+ $('#list').closest('section').hidden=connecting||name==='Jellyfin'
  $('#studio').style.display=connecting||name==='Library'?'none':''
  $('#plan').hidden=name!=='Plan';$('#learn').hidden=name!=='Learn';coach()
 }
@@ -130,7 +132,8 @@ async function load(t,i){
  if($('#studio').style.display==='none')view('Mix')
  say('Deck '+d.id+' ready · '+t.title)
  if(!t.wave)await analyze(t,f)
- }catch{say('Could not open this track. Reconnect its folder or add it again.')}
+ if(t.jelly&&seq===d.seq&&t.failed)say('Could not analyze this track. Check the format or try another song.')
+ }catch(error){if(seq===d.seq)say(t.jelly?error.message:'Could not open this track. Reconnect its folder or add it again.')}
 }
 function coach(){
  const diff=(tempo(decks[0])/decks[1].track?.bpm-1)*100
@@ -151,8 +154,9 @@ function transaction(store,mode,fn){
 }
 const get=(s,k)=>transaction(s,'readonly',o=>o.get(k))
 const put=(s,k,v)=>transaction(s,'readwrite',o=>o.put(v,k))
-const save=t=>t.demo?Promise.resolve():put('tracks',t.id,t)
+const save=t=>t.demo||t.jelly?Promise.resolve():put('tracks',t.id,t)
 async function source(t){
+ if(t.jelly)return t.readAudio()
  if(t.demo)return t.demo
  const ref=await get('files',t.id)
  if(ref.requestPermission && await ref.queryPermission({mode:'read'})!=='granted'){
@@ -342,7 +346,7 @@ function report(r){
 ready.then(async()=>{
  const last=await get('reports','last')
  if(last)report(last)
- if(!tracks.size)connectMusic()
+ if(!tracks.size&&(!$('#jf')||$('#jf').hidden))connectMusic()
  await showSources()
 }).catch(()=>scanMsg('Allow local site storage and reload to save your library.'))
 async function ingest(items,name='Selected files'){
@@ -579,4 +583,5 @@ async function appleTags(file){
  if(result.bpm)result.manual=true
  return result
 }
+
 
