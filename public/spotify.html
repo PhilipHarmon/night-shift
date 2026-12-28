@@ -14,7 +14,7 @@ button:hover{border-color:white}input{cursor:text;min-width:0;flex:1}.primary{fo
 </style>
 <a href="/">← Night Shift mixer</a>
 <h1>Explore Spotify</h1>
-<p>Browse your playlists or search for songs. Open a track in Spotify to listen. Your local DJ decks stay separate.</p>
+<p>Import your own playlist names and track details into this browser. Browse your playlists or search for songs. Open a track in Spotify to listen. Your local DJ decks stay separate.</p>
 <section>
 <div id=welcome>
 <h2>Connect your account</h2>
@@ -93,7 +93,10 @@ function row(item,kind){
  if(kind==='playlist'){
  const btn=document.createElement('button');btn.textContent='View tracks'
  btn.onclick=()=>browse('playlists/'+item.id+'/items',item.name,'track')
- line.append(btn)
+ const transfer=document.createElement('button')
+ transfer.textContent='Import track list'
+ transfer.onclick=()=>transferList(item,transfer)
+ line.append(btn,transfer)
  }
  link.href='https://open.spotify.com/'+kind+'/'+item.id;link.rel='noopener noreferrer';link.target='_blank';link.textContent='Open in Spotify ↗'
  line.append(link);el('results').append(line);return true
@@ -125,6 +128,33 @@ async function browse(path,label,kind,offset=0){
  }
  }catch{if(request===generation)notify('Could not load Spotify results. Please try again.')}
 }
+async function transferList(list,btn){
+ const auth=token, songs=[]
+ btn.disabled=true
+ try{
+  let offset=0, skipped=0
+  while(true){
+   const res=await fetch('https://api.spotify.com/v1/playlists/'+list.id+'/items?limit=50&offset='+offset,{headers:{Authorization:'Bearer '+auth}})
+   if(!res.ok)throw Error(res.status===429?'Rate limit reached. Retry later.':'Check sign-in and access to your own playlist.')
+   const page=await res.json()
+   if(token!==auth)return
+   for(const entry of page.items){
+    const t=entry?.item||entry?.track
+    if(!t?.name||t.type&&t.type!=='track'){skipped++;continue}
+    songs.push({title:t.name,artist:t.artists?.map(a=>a.name).join(', ')||'',album:t.album?.name||''})
+   }
+   offset+=page.items.length
+   btn.textContent='Importing '+offset+'…'
+   if(!page.next)break
+   if(!page.items.length)throw Error('Incomplete playlist. Retry.')
+  }
+  if(!songs.length)throw Error('No accessible songs in this playlist.')
+  const data=JSON.stringify({name:list.name,songs})
+  localStorage.setItem('import:'+list.id,data)
+  notify('Saved '+songs.length+' tracks · '+skipped+' unavailable or skipped. Open Playlists in Night Shift.')
+ }catch(e){notify('Import failed. '+e.message)}
+ finally{btn.disabled=false;btn.textContent='Import track list'}
+}
 function playlists(){browse('me/playlists','My playlists','playlist')}
 el('lists').onclick=playlists
 el('find').onsubmit=e=>{
@@ -134,3 +164,4 @@ el('find').onsubmit=e=>{
 }
 connect()
 </script></html>
+

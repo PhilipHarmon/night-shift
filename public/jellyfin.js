@@ -61,6 +61,7 @@ const message=t=>q('Msg').textContent=t
 const art=new Map()
 const resetArt=()=>{observer.disconnect();for(const url of art.values())URL.revokeObjectURL(url);art.clear()}
 const safeId=id=>typeof id==='string'&&/^[a-f0-9-]{32,36}$/i.test(id)
+window.jellyTracks=()=>library.slice()
 function host(){
  const s=q('Host').value
  if(!hosts.includes(s))throw Error('Choose a local Jellyfin server.')
@@ -83,7 +84,7 @@ async function request(path,{method='GET',json,auth=session,timeout=18000}={}){
  return res
 }
 function clearSession(){
- ++epoch;++revision;session=null;library=[];resetArt();q('Rows').replaceChildren()
+ ++epoch;++revision;session=null;library=[];window.dispatchEvent(new Event('catalog'));resetArt();q('Rows').replaceChildren()
  q('Library').hidden=q('Controls').hidden=true;q('Connect').hidden=false;q('Name').textContent='On this Mac'
  q('Form').reset();q('Search').value='';q('Artist').replaceChildren();q('Album').replaceChildren()
  waiting(false)
@@ -166,6 +167,7 @@ async function sync(){
  readAudio:()=>audioFile(x.Id,auth)
  })
  })
+ window.dispatchEvent(new Event('catalog'))
  choices('Artist','All artists',library.map(t=>t.artist))
  choices('Album','All albums',library.map(t=>t.album))
  q('Library').hidden=false;resetArt();paint()
@@ -228,3 +230,4 @@ q('More').onclick=()=>{limit+=50;paint(false)}
 for(const key of ['Artist','Album','Search'])q(key).oninput=()=>paint()
 q('Reset').onclick=()=>{for(const key of ['Artist','Album','Search'])q(key).value='';paint()}
 })()
+

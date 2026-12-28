@@ -20,3 +20,6 @@ assert.deepEqual(await tags(new Blob([track])),{title:'Test title',artist:'Test 
 assert.deepEqual(await tags(new Blob([Buffer.alloc(64)])),{})
 if(process.argv[2])console.log(await tags(new Blob([fs.readFileSync(process.argv[2])])))
 console.log('Tempo, waveform and MP4 metadata checks passed')
+
+for (const file of ['public/app.js','public/studio.js','public/jellyfin.js'])new Function(fs.readFileSync(file,'utf8'))
+new Function(fs.readFileSync('public/spotify.html','utf8').split('<script>')[1].split('</script>')[0])

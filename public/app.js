@@ -7,12 +7,15 @@ function button(text,fn,parent,cls=''){
 }
 function view(name){
  for(const b of document.querySelectorAll('nav button'))b.classList.toggle('on',b.textContent===name)
+ const playlists=name==='Playlists'
+ if($('#imports'))$('#imports').hidden=!playlists
+ if(playlists)window.dispatchEvent(new Event('catalog'))
  const jf=$('#jf')
  if(jf)jf.hidden=name!=='Jellyfin'
  const connecting=name==='Connect My Music'
  if($('#connect'))$('#connect').hidden=!connecting
- $('#list').closest('section').hidden=connecting||name==='Jellyfin'
- $('#studio').style.display=connecting||name==='Library'?'none':''
+ $('#list').closest('section').hidden=playlists||connecting||name==='Jellyfin'
+ $('#studio').style.display=playlists||connecting||name==='Library'?'none':''
  $('#plan').hidden=name!=='Plan';$('#learn').hidden=name!=='Learn';coach()
 }
 for(const n of ['Mix','Library','Learn','Plan'])button(n,()=>view(n),$('nav'))
@@ -132,7 +135,9 @@ async function load(t,i){
  if($('#studio').style.display==='none')view('Mix')
  say('Deck '+d.id+' ready · '+t.title)
  if(!t.wave)await analyze(t,f)
+ window.dispatchEvent(new Event("deckready"))
  if(t.jelly&&seq===d.seq&&t.failed)say('Could not analyze this track. Check the format or try another song.')
+ return seq===d.seq
  }catch(error){if(seq===d.seq)say(t.jelly?error.message:'Could not open this track. Reconnect its folder or add it again.')}
 }
 function coach(){
@@ -446,8 +451,8 @@ async function remove(t){
  saveSet()
 }
 async function clearLibrary(){
- if(!confirm('Forget all local tracks, cues, folder links and set data? Original files are untouched.'))return
- db.close();localStorage.removeItem('set');const r=indexedDB.deleteDatabase('night-shift');r.onsuccess=()=>location.reload();r.onblocked=()=>say('Close other Night Shift tabs and reload.')
+ if(!confirm('Forget all local tracks, cues, folder links, playlists, sessions and set data? Original files are untouched.'))return
+ db.close();Object.keys(localStorage).filter(k=>k.startsWith('import:')).forEach(k=>localStorage.removeItem(k));localStorage.removeItem('set');const r=indexedDB.deleteDatabase('night-shift');r.onsuccess=()=>location.reload();r.onblocked=()=>say('Close other Night Shift tabs and reload.')
 }
 function row(t,parent,i){
  const el=document.createElement('div');el.className='song row'
@@ -546,7 +551,7 @@ $('#analyze').onclick=async function(){
  }finally{busy=false;this.disabled=false;this.textContent='Analyze library'}
 }
 // Non-musical calibration clicks at two rates, generated locally.
-function practice(){
+function practice(autofill=true){
  for(const [i,bpm] of [120,125].entries()){
  const sr=22050,n=sr*48,bytes=new ArrayBuffer(44+n*2),v=new DataView(bytes)
  for(const [k,s] of [[0,'RIFF'],[8,'WAVEfmt '],[36,'data']])for(let j=0;j<s.length;j++)v.setUint8(k+j,s.charCodeAt(j))
@@ -554,7 +559,7 @@ function practice(){
  for(const [k,z] of [[20,1],[22,1],[32,2],[34,16]])v.setUint16(k,z,true)
  for(let j=0;j<n;j++){const p=j%Math.round(sr*60/bpm);if(p<1000)v.setInt16(44+2*j,18000*Math.exp(-p/180)*Math.sin((i?.34:.18)*p),true)}
  const id='click'+i,t={id,title:'Practice · '+bpm,artist:'Calibration clicks',bpm,manual:true,demo:new Blob([bytes],{type:'audio/wav'})}
- tracks.set(id,t);load(t,i)
+ tracks.set(id,t);if(autofill)load(t,i)
  }
  render()
 }
@@ -583,5 +588,6 @@ async function appleTags(file){
  if(result.bpm)result.manual=true
  return result
 }
+
 
 
